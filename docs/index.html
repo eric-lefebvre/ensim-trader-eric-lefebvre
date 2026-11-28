@@ -373,10 +373,10 @@ function fitFixedPeriod(y, P, wt) {
 // P est trouvé par balayage ; niveau, dérive, k et φ par moindres carrés alternés.
 // Les événements récents comptent plus : poids d'un tick divisé par 2 tous les HALF_LIFE ticks dans le passé
 // (halfLife = null : tous les ticks pareils). Même calcul que Model dans scripts/algorithm.py.
-const HALF_LIFE = 96;  // événements récents plus importants (≈ 1 cycle de B), comme HALF_LIFE dans scripts/algorithm.py
+const HALF_LIFE = 72;  // événements récents plus importants (≈ 20 jours), comme HALF_LIFE dans scripts/algorithm.py
 // Alerte (comme ALERT_HALF_LIFE / ALERT_THRESHOLD dans scripts/algorithm.py) : moyenne pondérée des écarts au modèle
 // sur tout l'historique, les récents pesant beaucoup plus ; seuil calibré pour que le pire tick passé soit à 0,8.
-const ALERT_HALF_LIFE = 8, ALERT_THRESHOLD = 0.79;
+const ALERT_HALF_LIFE = 8, ALERT_THRESHOLD = 0.68;
 // Ajustement selon la dérive g par rapport à la prévision (±1 = ±100 % = alerte), même règle que adjust() en Python :
 // chaque tranche de 10 % de dérive décale de 1 % le seuil d'achat et le seuil de vente, dans le même sens.
 // [multiplicateur des achats, décalage du seuil d'achat, décalage du seuil de vente]
@@ -655,9 +655,9 @@ function optimizeBlocks(T) {
 // Garde budgétaire fournie par le manuel (apply_budget_guard dans scripts/algorithm.py), même logique :
 // un achat ne fait jamais descendre l'argent sous MIN_MONEY_RESERVE.
 const MIN_MONEY_RESERVE = 50;
-// Règle d'allocation (comme ALLOC dans scripts/algorithm.py) : A et B chacun entre 20 % et 75 % du portefeuille total
-// (argent + stocks × prix) ; un achat est réduit s'il ferait dépasser 75 %, une vente s'il ferait passer sous 20 %. Rien pour C.
-const ALLOC = { A: [0.20, 0.75], B: [0.20, 0.75] };
+// Règle d'allocation (comme ALLOC dans scripts/algorithm.py) : A et B chacun entre 15 % et 80 % du portefeuille total
+// (argent + stocks × prix) ; un achat est réduit s'il ferait dépasser 80 %, une vente s'il ferait passer sous 15 %. Rien pour C.
+const ALLOC = { A: [0.15, 0.80], B: [0.15, 0.80] };
 const allocBuyCap = (p, u, pr, tot) => ALLOC[p] ? Math.max(0, (ALLOC[p][1] * tot - u * pr) / pr) : Infinity;
 const allocSellCap = (p, u, pr, tot) => ALLOC[p] ? Math.max(0, (u * pr - ALLOC[p][0] * tot) / pr) : Infinity;
 // Seuils optimisés équilibrés (comme BALANCED en Python) : pour B, achat et vente à 10 % près au plus
@@ -1076,7 +1076,7 @@ function ticksToDuration(n) {
   return h < 48 ? `${fmt(h, 0)} h` : `${fmt(h / 24, 0)} jours`;
 }
 // Répartition du portefeuille : part et valeur de A, B, C et de l'argent (holdings réels × dernier prix),
-// avec la règle d'allocation de A et B (entre 20 % et 75 %)
+// avec la règle d'allocation de A et B (entre 15 % et 80 %)
 function renderAllocation() {
   const H = market.history, last = H.at(-1), ps = market.products;
   const parts = ps.map(p => ({ k: p, units: holdings?.products?.[p] ?? 0, v: (holdings?.products?.[p] ?? 0) * last[p], color: css("--series-" + p) }));
@@ -1102,7 +1102,7 @@ function renderAllocation() {
   ring("c-units", prods, x => x.units, totalUnits, " u");
   document.getElementById("units-total").textContent = fmt(totalUnits, 0);
   document.getElementById("lg-units").innerHTML = legend(prods, x => x.units, totalUnits, " u");
-  // 3) règle d'allocation de A et B : réglette 0-100 % avec la zone autorisée (20-75 %)
+  // 3) règle d'allocation de A et B : réglette 0-100 % avec la zone autorisée (15-80 %)
   document.getElementById("alloc").innerHTML = parts.filter(x => ALLOC[x.k]).map(x => {
     const pc = x.v / total * 100, r = ALLOC[x.k], out = pc < r[0] * 100 || pc > r[1] * 100;
     return `<div class="rule-row"><div class="nm"><i style="background:${x.color}"></i>${x.k}</div>
@@ -1110,7 +1110,7 @@ function renderAllocation() {
       <div><div class="track"><div class="ok" style="left:${r[0] * 100}%;width:${(r[1] - r[0]) * 100}%"></div>
         <div class="fill" style="width:${Math.min(100, pc)}%;background:${x.color}"></div><div class="mk" style="left:${Math.min(100, pc)}%"></div></div>
         <div class="track-lbl"><span>0 %</span><span>${out ? `<b class="down">hors limites</b>` : `zone autorisée ${Math.round(r[0] * 100)}–${Math.round(r[1] * 100)} %`}</span><span>100 %</span></div></div></div>`;
-  }).join("") + `<p class="muted" style="margin:0">Sous 20 % autorisé en cas d'alerte de baisse sur le produit. Aucune règle pour C.</p>`;
+  }).join("") + `<p class="muted" style="margin:0">Sous 15 % autorisé en cas d'alerte de baisse sur le produit. Aucune règle pour C.</p>`;
 }
 // Chiffres de l'en-tête (mis à jour chaque minute) : temps depuis le dernier tick, temps estimé avant le
 // prochain (dernier tick + écart médian des 30 derniers ticks), âge de la décision publiée.

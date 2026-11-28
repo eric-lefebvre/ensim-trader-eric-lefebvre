@@ -1,6 +1,6 @@
 {
   "description": "Décision appliquée par le marché à chaque tick : la dernière version de decision.json publiée sur GitHub avant l'heure du tick. Valeurs dans [-1, 1] : +1 = acheter 100 u, -1 = vendre 100 u, 0 = rien.",
-  "generated_at": "2026-11-28T11:31:40Z",
+  "generated_at": "2026-11-28T17:01:29Z",
   "ticks": [
     {
       "tick": 349,
@@ -657,16 +657,32 @@
       },
       "decision_published_at": "2026-11-27T23:24:30Z",
       "decision_commit": "9b90072"
+    },
+    {
+      "tick": 390,
+      "tick_time": "2026-11-28T14:52:34Z",
+      "decision": {
+        "A": -1.0,
+        "B": -1.0,
+        "C": 1.0
+      },
+      "prices": {
+        "A": 5.3968,
+        "B": 12.5694,
+        "C": 0.8246
+      },
+      "decision_published_at": "2026-11-28T11:31:40Z",
+      "decision_commit": "29f6d1c"
     }
   ],
   "pending": {
-    "tick": 390,
+    "tick": 391,
     "decision": {
       "A": -1.0,
       "B": -1.0,
       "C": 1.0
     },
-    "decision_published_at": "2026-11-28T11:31:39Z",
+    "decision_published_at": "2026-11-28T17:01:27Z",
     "decision_commit": "commit de ce run"
   }
 }

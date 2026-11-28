@@ -37,11 +37,11 @@ GRID_S = np.tile(GRID, 21)
 # ---------------------------------------------------------------- données
 MIN_MONEY_RESERVE = 50 # never let a buy signal spend below this much money
 
-# Règle d'allocation : A et B doivent chacun représenter entre 20 % et 75 % du portefeuille total
-# (argent + stocks × prix). Un achat est réduit s'il ferait dépasser 75 %, une vente s'il ferait passer sous 20 %
-# (sauf en cas d'alerte de baisse sur le produit : on peut alors descendre sous 20 %).
+# Règle d'allocation : A et B doivent chacun représenter entre 15 % et 80 % du portefeuille total
+# (argent + stocks × prix). Un achat est réduit s'il ferait dépasser 80 %, une vente s'il ferait passer sous 15 %
+# (sauf en cas d'alerte de baisse sur le produit : on peut alors descendre sous 15 %).
 # Aucune règle pour C.
-ALLOC = {"A": (0.20, 0.75), "B": (0.20, 0.75)}
+ALLOC = {"A": (0.15, 0.80), "B": (0.15, 0.80)}
 
 # Seuils optimisés équilibrés : pour B, seuil d'achat et seuil de vente à 10 % près au plus.
 BALANCED = {"B": 0.10}
@@ -100,13 +100,13 @@ def fetch_feeds():
 
 
 # ---------------------------------------------------------------- modèle
-HALF_LIFE = 96    # poids d'un tick divisé par 2 tous les 96 ticks (≈ 1 cycle de B, ≈ 27 jours) : les événements
+HALF_LIFE = 72    # poids d'un tick divisé par 2 tous les 72 ticks (≈ 20 jours) : les événements
                   # récents comptent plus, mais la prévision reste la courbe du modèle (elle ne part pas du dernier point)
 # Alerte : moyenne des écarts au modèle sur TOUT l'historique, chaque tick pesant deux fois moins tous les
 # ALERT_HALF_LIFE ticks dans le passé (les événements récents comptent beaucoup plus), en « bruits habituels ».
 # Seuil calibré sur l'historique (calibrate_alert dans les commentaires du commit) : le pire tick passé est à 0,8.
 ALERT_HALF_LIFE = 8      # ≈ 2,2 jours
-ALERT_THRESHOLD = 0.79   # en bruits habituels : |score| >= 0,79 déclenche (calibré : pire tick passé à 0,80 au plus)
+ALERT_THRESHOLD = 0.68   # en bruits habituels : |score| >= 0,68 déclenche (calibré : pire tick passé à 0,80 au plus)
 # Ajustement progressif (même règle pour A, B et C), selon la dérive g = score d'alerte / seuil :
 #   g = 0 : rien ; |g| <= 0,8 = plage déjà vue sur l'historique -> effet doux ; |g| >= 1 = alerte.
 # Voir adjust() plus bas.
@@ -339,7 +339,7 @@ def next_decision(models, ps, plan, last, money, units, blocked=()):
         buy_at, sell_at = low + b * (tr - low), high - s * (high - tr)
         q = 0.0
         cap_b, cap_s = alloc_caps(p, units[p], pr, money + sum(units[x] * prices[x] for x in ps))
-        if p in blocked:      # alerte de baisse sur p : on a le droit de descendre sous 20 % du portefeuille
+        if p in blocked:      # alerte de baisse sur p : on a le droit de descendre sous 15 % du portefeuille
             cap_s = np.inf
         if tr > 0 and pr <= buy_at and p in blocked:
             reasons[p] = f"cours prévu {pr:.3f} <= seuil d'achat {buy_at:.3f}, mais alerte de baisse : achats coupés"
