@@ -106,6 +106,7 @@ HALF_LIFE = 72    # poids d'un tick divisé par 2 tous les 72 ticks (≈ 20 jour
 # ALERT_HALF_LIFE ticks dans le passé (les événements récents comptent beaucoup plus), en « bruits habituels ».
 # Seuil calibré sur l'historique (calibrate_alert dans les commentaires du commit) : le pire tick passé est à 0,8.
 ALERT_HALF_LIFE = 8      # ≈ 2,2 jours
+SHIFT_FACTOR = 1.5       # la prévision suit 1,5 × l'écart moyen récent au modèle
 ALERT_THRESHOLD = 0.68   # en bruits habituels : |score| >= 0,68 déclenche (calibré : pire tick passé à 0,80 au plus)
 # Ajustement progressif (même règle pour A, B et C), selon la dérive g = score d'alerte / seuil :
 #   g = 0 : rien ; |g| <= 0,8 = plage déjà vue sur l'historique -> effet doux ; |g| >= 1 = alerte.
@@ -154,10 +155,11 @@ class Model:
         self.alert_score = float((wa * rel).sum() / wa.sum() / self.noise)       # en bruits habituels
         self.alert_level = self.alert_score / ALERT_THRESHOLD                     # distance au déclenchement (±1)
 
-        # Dérive (±1 = alerte) et prévision qui la suit progressivement : presque pas quand l'écart ressemble à du bruit,
-        # de plus en plus quand il grandit (poids = |dérive|², plafonné à 1). Un point isolé ne la déplace pas.
+        # Dérive (±1 = alerte). La prévision est décalée de 1,5 × l'écart moyen récent au modèle (moyenne pondérée,
+        # demi-vie 8 ticks) : c'est ce qui a le mieux prévu le prochain tick sur l'historique (B : erreur 1,22 % -> 1,14 %,
+        # biais des 20 derniers ticks -1,04 % -> -0,57 %). Un point isolé pèse peu dans cette moyenne.
         self.g = self.alert_level
-        self.shift = float(self.alert_score * self.noise * min(1.0, abs(self.g)) ** 2)
+        self.shift = float(SHIFT_FACTOR * self.alert_score * self.noise)
 
     def fa(self, t):
         """Prévision utilisée pour décider : la courbe du modèle, décalée d'une part de la dérive récente."""

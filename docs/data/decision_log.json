@@ -1,6 +1,6 @@
 {
   "description": "Décision appliquée par le marché à chaque tick : la dernière version de decision.json publiée sur GitHub avant l'heure du tick. Valeurs dans [-1, 1] : +1 = acheter 100 u, -1 = vendre 100 u, 0 = rien.",
-  "generated_at": "2026-11-28T17:01:29Z",
+  "generated_at": "2026-11-28T17:13:17Z",
   "ticks": [
     {
       "tick": 349,
@@ -682,7 +682,7 @@
       "B": -1.0,
       "C": 1.0
     },
-    "decision_published_at": "2026-11-28T17:01:27Z",
+    "decision_published_at": "2026-11-28T17:13:16Z",
     "decision_commit": "commit de ce run"
   }
 }

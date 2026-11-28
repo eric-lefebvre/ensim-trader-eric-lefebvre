@@ -430,9 +430,9 @@ function fitModel(y, halfLife = HALF_LIFE) {
   for (let t = 0; t < n; t++) { const q = Math.pow(0.5, (n - 1 - t) / ALERT_HALF_LIFE); aw += q; ar += q * rel[t]; }
   m.alertScore = ar / aw / m.noise;            // en bruits habituels
   m.alertLevel = m.alertScore / ALERT_THRESHOLD; // distance au déclenchement (±1)
-  // Dérive (±1 = alerte) et prévision qui la suit progressivement (poids |dérive|², plafonné à 1), comme Model en Python
+  // Dérive (±1 = alerte) ; prévision décalée de 1,5 × l'écart moyen récent au modèle (demi-vie 8 ticks), comme Model en Python
   m.g = m.alertLevel;
-  m.shift = m.alertScore * m.noise * Math.pow(Math.min(1, Math.abs(m.g)), 2);
+  m.shift = 1.5 * m.alertScore * m.noise;
   // prévision = courbe du modèle, décalée d'une part de la dérive récente (un point isolé ne la déplace pas)
   m.fa = t => Math.max(m.f(t) * (1 + m.shift), 0.01);
   return m;
