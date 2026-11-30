@@ -46,6 +46,11 @@ ALLOC = {"A": (0.15, 0.80), "B": (0.15, 0.80)}
 # Seuils optimisés équilibrés : pour B, seuil d'achat et seuil de vente à 10 % près au plus.
 BALANCED = {"B": 0.10}
 
+# Règle « pas de risque pour un gain nul » : un achat n'est autorisé que si le gain espéré d'un lot de 100 u
+# (achat maintenant, revente au prochain seuil de vente prévu, dans la période qui suit) vaut au moins 10.
+# Ex. C qui tend vers 0 : plus acheté sous un cours d'environ 0,6. Les ventes ne sont jamais limitées par cette règle.
+MIN_LOT_GAIN = 10.0
+
 def grid_mask(p):
     """Paires (achat, vente) autorisées pour p parmi les 441 de la grille (None = toutes)."""
     return (np.abs(GRID_S - GRID_B) <= BALANCED[p] + 1e-9) if p in BALANCED else None
@@ -185,13 +190,28 @@ def block_length(models):
 
 
 # ---------------------------------------------------------------- simulation vectorisée
+def resale_price(m, t, s):
+    """Cours prévu de revente d'une unité achetée au tick t : premier tick de (t, t + période] où la prévision
+    atteint le seuil de vente s ; 0 si elle ne l'atteint pas (achat refusé par MIN_LOT_GAIN)."""
+    tt = t + np.arange(1, int(math.ceil(m.P)) + 1)
+    tr, pr = m.trend(tt), m.fa(tt)
+    hit = (tr > 0) & (pr >= tr * (1 + m.k) - s * tr * m.k)
+    return float(pr[np.argmax(hit)]) if hit.any() else 0.0
+
 def precompute(models, ps, t0, T):
     i = np.arange(T + 1, dtype=float)
     pre = {}
     for p in ps:
         m = models[p]
         tr = m.trend(t0 + i)
-        pre[p] = {"pr": m.fa(t0 + i), "tr": tr, "low": tr * (1 - m.k), "high": tr * (1 + m.k)}
+        # cours de revente prévu pour chaque tick et chaque seuil de vente de la grille (21 valeurs) : (T+1, 21)
+        W = int(math.ceil(m.P))
+        tt = t0 + i[:, None] + np.arange(1, W + 1)[None, :]
+        wtr, wpr = m.trend(tt), m.fa(tt)
+        hit = (wtr > 0)[..., None] & (wpr[..., None] >= (wtr * (1 + m.k))[..., None] - GRID[None, None, :] * (wtr * m.k)[..., None])
+        first = np.argmax(hit, axis=1)                                   # (T+1, 21)
+        sale = np.where(hit.any(axis=1), np.take_along_axis(wpr, first, axis=1), 0.0)
+        pre[p] = {"pr": m.fa(t0 + i), "tr": tr, "low": tr * (1 - m.k), "high": tr * (1 + m.k), "sale": sale}
     return pre
 
 def simulate(ps, plan, L, pre, i0, money, units, T, vary=None):
@@ -213,8 +233,10 @@ def simulate(ps, plan, L, pre, i0, money, units, T, vary=None):
             else:
                 b, s = plan[blk][p]
             if tr > 0:
-                buy = pr <= low + b * (tr - low)
-                sell = ~buy & (pr >= high - s * (high - tr))
+                zone_b = pr <= low + b * (tr - low)
+                sale = d["sale"][i][np.rint(np.asarray(s) / 0.05).astype(int)]   # revente prévue au seuil s
+                buy = zone_b & ((sale - pr) * LOT >= MIN_LOT_GAIN)               # règle du gain minimum
+                sell = ~zone_b & (pr >= high - s * (high - tr))
                 total = money + sum(units[q] * pre[q]["pr"][i] for q in ps)    # portefeuille total à ce tick
                 cap_b, cap_s = alloc_caps(p, units[p], pr, total)
                 qb = np.where(buy, np.minimum(np.minimum(LOT, cap_b), np.maximum(0.0, (money - MIN_MONEY_RESERVE) / pr)), 0.0)
@@ -343,8 +365,11 @@ def next_decision(models, ps, plan, last, money, units, blocked=()):
         cap_b, cap_s = alloc_caps(p, units[p], pr, money + sum(units[x] * prices[x] for x in ps))
         if p in blocked:      # alerte de baisse sur p : on a le droit de descendre sous 15 % du portefeuille
             cap_s = np.inf
+        lot_gain = (resale_price(m, t, s) - pr) * LOT
         if tr > 0 and pr <= buy_at and p in blocked:
             reasons[p] = f"cours prévu {pr:.3f} <= seuil d'achat {buy_at:.3f}, mais alerte de baisse : achats coupés"
+        elif tr > 0 and pr <= buy_at and lot_gain < MIN_LOT_GAIN:
+            reasons[p] = f"cours prévu {pr:.3f} <= seuil d'achat {buy_at:.3f}, mais gain espéré {lot_gain:.1f} par lot < {MIN_LOT_GAIN:g} : pas d'achat"
         elif tr > 0 and pr <= buy_at:
             q = min(LOT * mult, cap_b, max(0.0, (money - MIN_MONEY_RESERVE) / pr))
             money -= q * pr

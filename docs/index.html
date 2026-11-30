@@ -493,11 +493,32 @@ function zones(m, t, th) {
   const tr = m.trend(t), low = tr * (1 - m.k), high = tr * (1 + m.k);
   return { tr, buyAt: low + th.b * (tr - low), sellAt: high - th.s * (high - tr) };
 }
+// Règle « pas de risque pour un gain nul » (comme MIN_LOT_GAIN dans scripts/algorithm.py) : un achat n'est autorisé
+// que si le gain espéré d'un lot de 100 u (achat maintenant, revente au prochain seuil de vente prévu, dans la période
+// qui suit) vaut au moins 10. Ex. C qui tend vers 0 : plus acheté sous un cours d'environ 0,6. Les ventes ne sont pas limitées.
+const MIN_LOT_GAIN = 10;
+// Cours prévu de revente d'une unité achetée au tick t avec le seuil de vente s (0 si la prévision ne l'atteint pas)
+function resalePrice(m, t, s) {
+  for (let w = 1, W = Math.ceil(m.P); w <= W; w++) {
+    const tr = m.trend(t + w), pr = m.fa(t + w);
+    if (tr > 0 && pr >= tr * (1 + m.k) - s * tr * m.k) return pr;
+  }
+  return 0;
+}
+const lotGainOk = (pre, p, i, s) => (pre[p].sale[i * 21 + Math.min(20, Math.max(0, Math.round(s / 0.05)))] - pre[p].pr[i]) * 100 >= MIN_LOT_GAIN;
 function precompute(ps, t0, T) {
   const pre = {};
   for (const p of ps) {
-    const m = models[p], o = { pr: new Float64Array(T + 1), tr: new Float64Array(T + 1), low: new Float64Array(T + 1), high: new Float64Array(T + 1) };
+    const m = models[p], W = Math.ceil(m.P);
+    const o = { pr: new Float64Array(T + 1), tr: new Float64Array(T + 1), low: new Float64Array(T + 1), high: new Float64Array(T + 1), sale: new Float64Array((T + 1) * 21) };
     for (let i = 1; i <= T; i++) { const tr = m.trend(t0 + i); o.pr[i] = m.fa(t0 + i); o.tr[i] = tr; o.low[i] = tr * (1 - m.k); o.high[i] = tr * (1 + m.k); }
+    // revente prévue pour chaque tick et chaque seuil de vente de la grille (0 %, 5 %, ..., 100 %)
+    const wtr = new Float64Array(T + W + 1), wpr = new Float64Array(T + W + 1);
+    for (let j = 1; j <= T + W; j++) { wtr[j] = m.trend(t0 + j); wpr[j] = m.fa(t0 + j); }
+    for (let i = 1; i <= T; i++) for (let k = 0; k <= 20; k++) {
+      const s = k * 0.05;
+      for (let j = i + 1; j <= i + W; j++) if (wtr[j] > 0 && wpr[j] >= wtr[j] * (1 + m.k) - s * wtr[j] * m.k) { o.sale[i * 21 + k] = wpr[j]; break; }
+    }
     pre[p] = o;
   }
   return pre;
@@ -518,7 +539,7 @@ function simulateJoint(ps, th, t0, money0, units0, T, withCurve = true, pre = pr
       const d = pre[p], pr = d.pr[i], tr = d.tr[i], low = d.low[i], high = d.high[i];
       if (tr > 0 && pr <= low + thi[p].b * (tr - low)) {
         const tot = money + ps.reduce((a2, x) => a2 + units[x] * pre[x].pr[i], 0);
-        const q = Math.min(100, allocBuyCap(p, units[p], pr, tot), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q;
+        const q = !lotGainOk(pre, p, i, thi[p].s) ? 0 : Math.min(100, allocBuyCap(p, units[p], pr, tot), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q;
       } else if (tr > 0 && pr >= high - thi[p].s * (high - tr)) {
         const tot = money + ps.reduce((a2, x) => a2 + units[x] * pre[x].pr[i], 0);
         const q = Math.min(100, units[p], allocSellCap(p, units[p], pr, tot)); money += q * pr; units[p] -= q;
@@ -586,7 +607,7 @@ function simFrom(ps, plan, pre, i0, money, units0, T) {
     for (const p of ps) {
       const d = pre[p], pr = d.pr[i], tr = d.tr[i], low = d.low[i], high = d.high[i];
       const tot = money + ps.reduce((a2, x) => a2 + units[x] * pre[x].pr[i], 0);
-      if (tr > 0 && pr <= low + thi[p].b * (tr - low)) { const q = Math.min(100, allocBuyCap(p, units[p], pr, tot), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q; }
+      if (tr > 0 && pr <= low + thi[p].b * (tr - low)) { const q = !lotGainOk(pre, p, i, thi[p].s) ? 0 : Math.min(100, allocBuyCap(p, units[p], pr, tot), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q; }
       else if (tr > 0 && pr >= high - thi[p].s * (high - tr)) { const q = Math.min(100, units[p], allocSellCap(p, units[p], pr, tot)); money += q * pr; units[p] -= q; }
       val += units[p] * pr;
     }
@@ -764,8 +785,11 @@ function renderDecision() {
     th[p] = { b: nb2, s: ns2 };
     const m = models[p], pr = m.fa(lastT + 1), z = zones(m, lastT + 1, th[p]), moneyBefore = money;
     let q = 0, reason;
+    const lotGain = (resalePrice(m, lastT + 1, th[p].s) - pr) * 100;
     if (z.tr > 0 && pr <= z.buyAt && blocked.has(p)) {
       reason = `Zone d'achat, mais alerte de baisse → achats coupés.`;
+    } else if (z.tr > 0 && pr <= z.buyAt && lotGain < MIN_LOT_GAIN) {
+      reason = `Zone d'achat, mais gain espéré ${fmt(lotGain, 1)} par lot de 100 u (< ${MIN_LOT_GAIN}) : risque pour un gain quasi nul → pas d'achat.`;
     } else if (z.tr > 0 && pr <= z.buyAt) {
       q = Math.min(100 * adj[p][0], allocBuyCap(p, units[p], pr, totalNow()), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q;
       reason = q >= 99.95 ? `Cours prévu ${fmt(pr, 3)} ≤ seuil d'achat ${fmt(z.buyAt, 3)} → <b>acheter 100 u</b>.`
@@ -876,9 +900,9 @@ function renderMarket() {
 // l'argent, vente par le stock), en partant de 1000 d'argent et 1000 unités de chaque produit (début du jeu ;
 // avant le log, aucune décision n'était publiée). Valeur = argent + stocks × prix du tick.
 // Prévision : simulation de la prochaine tranche (96 ticks) avec les seuils de la tranche 1, depuis les holdings réels.
-function renderPortfolio() {
-  if (!thresholdsReady()) return;
-  const H = market.history, lastT = H.length - 1, ps = productsOk(), t0 = H[0].t, X = i => t0 + i;
+// Valeur réelle du portefeuille à chaque tick passé (rejeu du log des décisions depuis le départ : 1000 d'argent, 1000 u de chaque)
+function portfolioHistory(ps) {
+  const H = market.history, lastT = H.length - 1, t0 = H[0].t, X = i => t0 + i;
   const byTick = new Map((decisionLog?.ticks || []).map(e => [e.tick, e.decision]));
   let money = 1000; const units = Object.fromEntries(ps.map(p => [p, 1000]));
   const past = [];
@@ -895,6 +919,12 @@ function renderPortfolio() {
   const real = startMoney() + ps.reduce((a, p) => a + startUnits(ps)[p] * H[lastT][p], 0);
   const ok = Math.abs(real - past.at(-1).y) < 1;
   if (!ok) past.push({ x: X(lastT), y: real });
+  return { past, real, ok };
+}
+function renderPortfolio() {
+  if (!thresholdsReady()) return;
+  const H = market.history, lastT = H.length - 1, ps = productsOk(), t0 = H[0].t, X = i => t0 + i;
+  const { past, real, ok } = portfolioHistory(ps);
   const L = BLOCK_TICKS, plan = currentPlan(ps), first = Array.isArray(plan) ? [plan[0]] : [plan];
   first.L = L;
   const fut = simulateJoint(ps, first, lastT, startMoney(), startUnits(ps), L).total.map(d => ({ x: X(lastT) + d.x, y: d.y }));
@@ -952,15 +982,26 @@ function renderSim() {
     `Valeur totale : ${fmt(v0, 0)} → <b class="${v1 >= v0 ? "up" : "down"}">${fmt(v1, 0)} (${pct >= 0 ? "+" : ""}${fmt(pct, 1)} %)</b> · argent ${fmt(money0, 0)} → ${fmt(r.money, 0)} · `
     + ps.map(p => `${p} : ${fmt(units0[p], 0)} → ${fmt(r.units[p], 0)} u`).join(" · ")
     + `<br>Les 3 produits partagent le même argent (ordre A, B, C à chaque tick, 100 u max par tick et par produit).`;
+  // Tous les graphiques de la page ont le même axe horizontal (T de -96 à la durée simulée) et des axes verticaux
+  // de largeur fixe : T = 0 tombe au même endroit sur chacun. 96 ticks = une période entière de chaque produit.
+  const back = Math.min(lastT, BLOCK_TICKS), AXIS_W = 76;
+  const fixAxes = o => {
+    o.scales.x.title.text = "T (ticks, 0 = maintenant)"; o.scales.x.min = -back; o.scales.x.max = T;
+    o.scales.y.afterFit = s => { s.width = AXIS_W; };
+    if (o.scales.y1) o.scales.y1.afterFit = s => { s.width = AXIS_W; }; else o.layout = { padding: { right: AXIS_W } };
+    o.plugins.nowLine = { show: true, x: 0, color: css("--text-secondary"), label: "T = 0 (maintenant)" };
+    o.plugins.tooltip.callbacks.title = it => "T = " + Math.round(it[0].parsed.x);
+  };
+  const nowX = market.history[lastT].t;
+  const realPast = portfolioHistory(ps).past.filter(d => d.x >= nowX - back).map(d => ({ x: d.x - nowX, y: d.y }));
   const ot = baseOptions("valeur totale");
-  ot.scales.x.title.text = "T (ticks, 0 = maintenant)"; ot.scales.x.min = 0; ot.scales.x.max = T;
-  ot.plugins.tooltip.callbacks.title = it => "T = " + Math.round(it[0].parsed.x);
+  fixAxes(ot);
   ot.plugins.tooltip.callbacks.label = i => i.dataset.label + " : " + fmt(i.parsed.y, 0);
-  mkChart("c-sim-total", [line("Valeur totale", r.total, totCol)], ot);
+  mkChart("c-sim-total", [line("Valeur réelle", realPast, totCol), line("Valeur simulée", r.total, totCol, { borderDash: [5, 4] })], ot);
 
-  // Par produit : cours (observé sur une période, puis prévu), seuils, et stock du produit dans la simulation commune
+  // Par produit : cours (observé sur 96 ticks, puis prévu), seuils, et stock du produit dans la simulation commune
   for (const p of ps) {
-    const m = models[p], back = Math.min(lastT, Math.round(m.P));
+    const m = models[p];
     const price = [], buy = [], sell = [];
     for (let i = -back; i <= T; i++) {
       const t = lastT + i, z = zones(m, t, thAt(i)[p]);
@@ -976,10 +1017,8 @@ function renderSim() {
       + `<span style="color:${css("--good")}"><i class="ln dash"></i></span>Seuil de vente, côté sommets (change à chaque bloc)`
       + `<span style="color:${css("--text-muted")}"><i class="ln"></i></span>Stock de ${p} (axe droit)`;
     const o = baseOptions("cours");
-    o.scales.x.title.text = "T (ticks, 0 = maintenant)"; o.scales.x.min = -back; o.scales.x.max = T;
     o.scales.y1 = { position: "right", grid: { drawOnChartArea: false }, ticks: { color: css("--text-secondary") }, title: { display: true, text: "stock (unités)", color: css("--text-secondary") }, min: 0 };
-    o.plugins.nowLine = { show: true, x: 0, color: css("--text-secondary"), label: "T = 0 (maintenant)" };
-    o.plugins.tooltip.callbacks.title = it => "T = " + Math.round(it[0].parsed.x);
+    fixAxes(o);
     o.plugins.tooltip.callbacks.label = i => i.dataset.label + " : " + fmt(i.parsed.y, i.dataset.yAxisID === "y1" ? 0 : 3);
     const dash = { borderDash: [6, 4], borderWidth: 1.5 };
     mkChart("c-sim-" + p, [
