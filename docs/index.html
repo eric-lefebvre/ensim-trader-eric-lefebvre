@@ -497,27 +497,56 @@ function zones(m, t, th) {
 // que si le gain espéré d'un lot de 100 u (achat maintenant, revente au prochain seuil de vente prévu, dans la période
 // qui suit) vaut au moins 10. Ex. C qui tend vers 0 : plus acheté sous un cours d'environ 0,6. Les ventes ne sont pas limitées.
 const MIN_LOT_GAIN = 10;
-// Cours prévu de revente d'une unité achetée au tick t avec le seuil de vente s (0 si la prévision ne l'atteint pas)
-function resalePrice(m, t, s) {
-  for (let w = 1, W = Math.ceil(m.P); w <= W; w++) {
-    const tr = m.trend(t + w), pr = m.fa(t + w);
-    if (tr > 0 && pr >= tr * (1 + m.k) - s * tr * m.k) return pr;
+// Prochaine zone de vente après le tick t avec le seuil de vente s (comme sell_window en Python) :
+// { sale : cours prévu au 1er tick de la zone, n : nombre de ticks de la zone } ; la zone doit commencer dans la période qui suit.
+function sellWindow(m, t, s) {
+  const W = Math.ceil(m.P), hit = w => { const tr = m.trend(t + w); return tr > 0 && m.fa(t + w) >= tr * (1 + m.k) - s * tr * m.k; };
+  for (let w = 1; w <= W; w++) if (hit(w)) {
+    let n = 0;
+    while (w + n <= 2 * W && hit(w + n)) n++;
+    return { sale: m.fa(t + w), n };
   }
-  return 0;
+  return { sale: 0, n: 0 };
 }
-const lotGainOk = (pre, p, i, s) => (pre[p].sale[i * 21 + Math.min(20, Math.max(0, Math.round(s / 0.05)))] - pre[p].pr[i]) * 100 >= MIN_LOT_GAIN;
+// Règle « cycle complet » (comme CYCLE_OUT dans scripts/algorithm.py) : pour C on revend tout le stock à chaque cycle.
+// - Phase de revente : dès qu'on a vendu, aucun achat tant que le stock n'est pas retombé à 0.
+// - Phase d'achat (stock parti de 0) : pas plus que ce que la prochaine zone de vente permet de revendre
+//   (ticks où la prévision dépasse le seuil de vente × 100 u), pour finir chaque cycle à 0. Achats toujours soumis à MIN_LOT_GAIN.
+const CYCLE_OUT = new Set(["C"]);
+const LOCK = p => "_revente_" + p;   // état « phase de revente » rangé avec les stocks (ex. units._revente_C)
+// Phase de revente actuelle, d'après le log des décisions appliquées (comme resale_phase en Python)
+function resalePhase(p, unitsNow) {
+  if (unitsNow <= 1e-6) return false;
+  let bought = 0;
+  for (const e of [...(decisionLog?.ticks || [])].reverse()) {
+    const x = +e.decision[p] || 0;
+    if (x < 0) break;
+    bought += 100 * x;
+  }
+  return unitsNow - bought > 1;
+}
+const kOf = s => Math.min(20, Math.max(0, Math.round(s / 0.05)));
+// Achat de p au tick i de la simulation : quantité maximale permise par les règles C (Infinity si pas de limite)
+const cycleBuyCap = (pre, p, i, s, units) => !CYCLE_OUT.has(p) ? Infinity : units[LOCK(p)] ? 0 : Math.max(0, pre[p].nsell[i * 21 + kOf(s)] * 100 - units[p]);
+const cycleAfter = (p, units, sold) => { if (CYCLE_OUT.has(p)) units[LOCK(p)] = (!!units[LOCK(p)] || sold) && units[p] > 1e-6; };
+const lotGainOk = (pre, p, i, s) => (pre[p].sale[i * 21 + kOf(s)] - pre[p].pr[i]) * 100 >= MIN_LOT_GAIN;
 function precompute(ps, t0, T) {
   const pre = {};
   for (const p of ps) {
     const m = models[p], W = Math.ceil(m.P);
-    const o = { pr: new Float64Array(T + 1), tr: new Float64Array(T + 1), low: new Float64Array(T + 1), high: new Float64Array(T + 1), sale: new Float64Array((T + 1) * 21) };
+    const o = { pr: new Float64Array(T + 1), tr: new Float64Array(T + 1), low: new Float64Array(T + 1), high: new Float64Array(T + 1), sale: new Float64Array((T + 1) * 21), nsell: new Float64Array((T + 1) * 21) };
     for (let i = 1; i <= T; i++) { const tr = m.trend(t0 + i); o.pr[i] = m.fa(t0 + i); o.tr[i] = tr; o.low[i] = tr * (1 - m.k); o.high[i] = tr * (1 + m.k); }
-    // revente prévue pour chaque tick et chaque seuil de vente de la grille (0 %, 5 %, ..., 100 %)
-    const wtr = new Float64Array(T + W + 1), wpr = new Float64Array(T + W + 1);
-    for (let j = 1; j <= T + W; j++) { wtr[j] = m.trend(t0 + j); wpr[j] = m.fa(t0 + j); }
+    // prochaine zone de vente pour chaque tick et chaque seuil de vente de la grille (0 %, 5 %, ..., 100 %), comme sellWindow :
+    // cours de revente (sale) et nombre de ticks vendables (nsell)
+    const wtr = new Float64Array(T + 2 * W + 1), wpr = new Float64Array(T + 2 * W + 1);
+    for (let j = 1; j <= T + 2 * W; j++) { wtr[j] = m.trend(t0 + j); wpr[j] = m.fa(t0 + j); }
     for (let i = 1; i <= T; i++) for (let k = 0; k <= 20; k++) {
-      const s = k * 0.05;
-      for (let j = i + 1; j <= i + W; j++) if (wtr[j] > 0 && wpr[j] >= wtr[j] * (1 + m.k) - s * wtr[j] * m.k) { o.sale[i * 21 + k] = wpr[j]; break; }
+      const s = k * 0.05, hit = j => wtr[j] > 0 && wpr[j] >= wtr[j] * (1 + m.k) - s * wtr[j] * m.k;
+      for (let j = i + 1; j <= i + W; j++) if (hit(j)) {
+        let n = 0;
+        while (j + n <= i + 2 * W && hit(j + n)) n++;
+        o.sale[i * 21 + k] = wpr[j]; o.nsell[i * 21 + k] = n; break;
+      }
     }
     pre[p] = o;
   }
@@ -539,10 +568,11 @@ function simulateJoint(ps, th, t0, money0, units0, T, withCurve = true, pre = pr
       const d = pre[p], pr = d.pr[i], tr = d.tr[i], low = d.low[i], high = d.high[i];
       if (tr > 0 && pr <= low + thi[p].b * (tr - low)) {
         const tot = money + ps.reduce((a2, x) => a2 + units[x] * pre[x].pr[i], 0);
-        const q = !lotGainOk(pre, p, i, thi[p].s) ? 0 : Math.min(100, allocBuyCap(p, units[p], pr, tot), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q;
+        const q = !lotGainOk(pre, p, i, thi[p].s) ? 0 : Math.min(100, allocBuyCap(p, units[p], pr, tot), cycleBuyCap(pre, p, i, thi[p].s, units), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q;
       } else if (tr > 0 && pr >= high - thi[p].s * (high - tr)) {
         const tot = money + ps.reduce((a2, x) => a2 + units[x] * pre[x].pr[i], 0);
         const q = Math.min(100, units[p], allocSellCap(p, units[p], pr, tot)); money += q * pr; units[p] -= q;
+        cycleAfter(p, units, q > 0);
       }
       val += units[p] * pr;
       if (withCurve) stock[p].push({ x: i, y: units[p] });
@@ -573,7 +603,7 @@ function optimizeThresholds(T) {
     let best = null;
     for (const b of grid) for (const s of grid) {
           if (unbalanced(p, b, s)) continue;
-      const v = simulateJoint([p], { [p]: { b, s } }, lastT, money0, { [p]: units0[p] }, T, false, pre).value;
+      const v = simulateJoint([p], { [p]: { b, s } }, lastT, money0, { [p]: units0[p], [LOCK(p)]: units0[LOCK(p)] }, T, false, pre).value;
       if (!best || v > best.v + 1e-9) best = { v, b, s };
     }
     th[p] = { b: best.b, s: best.s };
@@ -607,8 +637,8 @@ function simFrom(ps, plan, pre, i0, money, units0, T) {
     for (const p of ps) {
       const d = pre[p], pr = d.pr[i], tr = d.tr[i], low = d.low[i], high = d.high[i];
       const tot = money + ps.reduce((a2, x) => a2 + units[x] * pre[x].pr[i], 0);
-      if (tr > 0 && pr <= low + thi[p].b * (tr - low)) { const q = !lotGainOk(pre, p, i, thi[p].s) ? 0 : Math.min(100, allocBuyCap(p, units[p], pr, tot), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q; }
-      else if (tr > 0 && pr >= high - thi[p].s * (high - tr)) { const q = Math.min(100, units[p], allocSellCap(p, units[p], pr, tot)); money += q * pr; units[p] -= q; }
+      if (tr > 0 && pr <= low + thi[p].b * (tr - low)) { const q = !lotGainOk(pre, p, i, thi[p].s) ? 0 : Math.min(100, allocBuyCap(p, units[p], pr, tot), cycleBuyCap(pre, p, i, thi[p].s, units), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q; }
+      else if (tr > 0 && pr >= high - thi[p].s * (high - tr)) { const q = Math.min(100, units[p], allocSellCap(p, units[p], pr, tot)); money += q * pr; units[p] -= q; cycleAfter(p, units, q > 0); }
       val += units[p] * pr;
     }
   }
@@ -692,7 +722,11 @@ function applyBudgetGuard(raw, money, price, reserve = MIN_MONEY_RESERVE) {
 }
 const productsOk = () => market.products.filter(p => models[p]);
 const startMoney = () => holdings?.money ?? 1000;
-const startUnits = ps => Object.fromEntries(ps.map(p => [p, holdings?.products?.[p] ?? 1000]));
+const startUnits = ps => {
+  const u = Object.fromEntries(ps.map(p => [p, holdings?.products?.[p] ?? 1000]));
+  for (const p of ps) if (CYCLE_OUT.has(p)) u[LOCK(p)] = resalePhase(p, u[p]);   // phase de revente en cours ?
+  return u;
+};
 const clamp01 = v => Math.min(1, Math.max(0, (+v || 0) / 100));
 const thresholdsReady = () => !!document.getElementById("sim-buy-A");
 let blockPlan = null;
@@ -785,14 +819,19 @@ function renderDecision() {
     th[p] = { b: nb2, s: ns2 };
     const m = models[p], pr = m.fa(lastT + 1), z = zones(m, lastT + 1, th[p]), moneyBefore = money;
     let q = 0, reason;
-    const lotGain = (resalePrice(m, lastT + 1, th[p].s) - pr) * 100;
+    const win = sellWindow(m, lastT + 1, th[p].s), lotGain = (win.sale - pr) * 100;
+    const cycleCap = CYCLE_OUT.has(p) ? Math.max(0, win.n * 100 - units[p]) : Infinity;
     if (z.tr > 0 && pr <= z.buyAt && blocked.has(p)) {
       reason = `Zone d'achat, mais alerte de baisse → achats coupés.`;
+    } else if (z.tr > 0 && pr <= z.buyAt && CYCLE_OUT.has(p) && units[LOCK(p)]) {
+      reason = `Zone d'achat, mais phase de revente : encore ${fmt(units[p], 0)} u à vendre → pas d'achat avant d'être à 0.`;
     } else if (z.tr > 0 && pr <= z.buyAt && lotGain < MIN_LOT_GAIN) {
       reason = `Zone d'achat, mais gain espéré ${fmt(lotGain, 1)} par lot de 100 u (< ${MIN_LOT_GAIN}) : risque pour un gain quasi nul → pas d'achat.`;
     } else if (z.tr > 0 && pr <= z.buyAt) {
-      q = Math.min(100 * adj[p][0], allocBuyCap(p, units[p], pr, totalNow()), Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q;
+      q = Math.min(100 * adj[p][0], allocBuyCap(p, units[p], pr, totalNow()), cycleCap, Math.max(0, (money - MIN_MONEY_RESERVE) / pr)); money -= q * pr; units[p] += q;
       reason = q >= 99.95 ? `Cours prévu ${fmt(pr, 3)} ≤ seuil d'achat ${fmt(z.buyAt, 3)} → <b>acheter 100 u</b>.`
+        : q === cycleCap ? (q > 0.05 ? `Cours prévu ${fmt(pr, 3)} ≤ seuil d'achat ${fmt(z.buyAt, 3)} → <b>acheter ${fmt(q, 0)} u seulement</b> (ce que la prochaine zone de vente permet de revendre).`
+          : `Zone d'achat, mais le stock (${fmt(units[p], 0)} u) remplit déjà la prochaine zone de vente → rien.`)
         : q > 0.05 ? `Cours prévu ${fmt(pr, 3)} ≤ seuil d'achat ${fmt(z.buyAt, 3)}, mais il ne reste que ${fmt(moneyBefore, 0)} d'argent → <b>acheter ${fmt(q, 0)} u seulement</b>.`
         : `Zone d'achat, mais plus d'argent disponible → rien.`;
     } else if (z.tr > 0 && pr >= z.sellAt) {

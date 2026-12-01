@@ -51,6 +51,31 @@ BALANCED = {"B": 0.10}
 # Ex. C qui tend vers 0 : plus acheté sous un cours d'environ 0,6. Les ventes ne sont jamais limitées par cette règle.
 MIN_LOT_GAIN = 10.0
 
+# Règle « cycle complet » (C) : on revend tout le stock à chaque cycle.
+# - Phase de revente : dès qu'on a vendu, aucun achat tant que le stock n'est pas retombé à 0.
+# - Phase d'achat (stock parti de 0) : on n'achète pas plus que ce que la prochaine zone de vente permet de
+#   revendre (nombre de ticks où la prévision dépasse le seuil de vente × 100 u), pour finir chaque cycle à 0.
+# Les achats restent soumis à MIN_LOT_GAIN.
+CYCLE_OUT = {"C"}
+LOCK = "_revente_"   # clé de l'état « phase de revente » dans le dict des stocks (ex. units["_revente_C"])
+
+def resale_phase(log_ticks, p, units_now):
+    """Vrai si p est en phase de revente, d'après le log des décisions appliquées : on remonte la dernière série
+    d'achats ; si le stock avant cette série n'était pas 0 (ou si le dernier ordre était une vente), on revend."""
+    if units_now <= 1e-6:
+        return False
+    bought = 0.0
+    for e in reversed(log_ticks):
+        x = float(e["decision"].get(p, 0) or 0)
+        if x < 0:
+            break
+        bought += 100 * x
+    return units_now - bought > 1
+
+def only(units, p):
+    """Stocks réduits au produit p (avec son état de phase de revente s'il en a un)."""
+    return {k: v for k, v in units.items() if k in (p, LOCK + p)}
+
 def grid_mask(p):
     """Paires (achat, vente) autorisées pour p parmi les 441 de la grille (None = toutes)."""
     return (np.abs(GRID_S - GRID_B) <= BALANCED[p] + 1e-9) if p in BALANCED else None
@@ -190,13 +215,18 @@ def block_length(models):
 
 
 # ---------------------------------------------------------------- simulation vectorisée
-def resale_price(m, t, s):
-    """Cours prévu de revente d'une unité achetée au tick t : premier tick de (t, t + période] où la prévision
-    atteint le seuil de vente s ; 0 si elle ne l'atteint pas (achat refusé par MIN_LOT_GAIN)."""
-    tt = t + np.arange(1, int(math.ceil(m.P)) + 1)
+def sell_window(m, t, s):
+    """Prochaine zone de vente après le tick t avec le seuil de vente s : (cours prévu au 1er tick de la zone,
+    nombre de ticks consécutifs de la zone). La zone doit commencer dans la période qui suit ; sinon (0, 0)."""
+    W = int(math.ceil(m.P))
+    tt = t + np.arange(1, 2 * W + 1)
     tr, pr = m.trend(tt), m.fa(tt)
     hit = (tr > 0) & (pr >= tr * (1 + m.k) - s * tr * m.k)
-    return float(pr[np.argmax(hit)]) if hit.any() else 0.0
+    if not hit[:W].any():
+        return 0.0, 0
+    j = int(np.argmax(hit))
+    n = int(np.argmax(~hit[j:])) if (~hit[j:]).any() else len(hit) - j
+    return float(pr[j]), n
 
 def precompute(models, ps, t0, T):
     i = np.arange(T + 1, dtype=float)
@@ -204,14 +234,20 @@ def precompute(models, ps, t0, T):
     for p in ps:
         m = models[p]
         tr = m.trend(t0 + i)
-        # cours de revente prévu pour chaque tick et chaque seuil de vente de la grille (21 valeurs) : (T+1, 21)
+        # prochaine zone de vente pour chaque tick et chaque seuil de vente de la grille (21 valeurs), comme
+        # sell_window : cours de revente (sale) et nombre de ticks vendables (nsell), tableaux (T+1, 21)
         W = int(math.ceil(m.P))
-        tt = t0 + i[:, None] + np.arange(1, W + 1)[None, :]
+        tt = t0 + i[:, None] + np.arange(1, 2 * W + 1)[None, :]
         wtr, wpr = m.trend(tt), m.fa(tt)
         hit = (wtr > 0)[..., None] & (wpr[..., None] >= (wtr * (1 + m.k))[..., None] - GRID[None, None, :] * (wtr * m.k)[..., None])
         first = np.argmax(hit, axis=1)                                   # (T+1, 21)
-        sale = np.where(hit.any(axis=1), np.take_along_axis(wpr, first, axis=1), 0.0)
-        pre[p] = {"pr": m.fa(t0 + i), "tr": tr, "low": tr * (1 - m.k), "high": tr * (1 + m.k), "sale": sale}
+        found = hit[:, :W, :].any(axis=1)
+        sale = np.where(found, np.take_along_axis(wpr, first, axis=1), 0.0)
+        idx = np.arange(2 * W)[None, :, None]
+        gap = (idx >= first[:, None, :]) & ~hit                           # ticks hors zone après le début de la zone
+        end = np.where(gap.any(axis=1), np.argmax(gap, axis=1), 2 * W)
+        nsell = np.where(found, end - first, 0)
+        pre[p] = {"pr": m.fa(t0 + i), "tr": tr, "low": tr * (1 - m.k), "high": tr * (1 + m.k), "sale": sale, "nsell": nsell}
     return pre
 
 def simulate(ps, plan, L, pre, i0, money, units, T, vary=None):
@@ -220,6 +256,8 @@ def simulate(ps, plan, L, pre, i0, money, units, T, vary=None):
     (bloc None = tous les blocs). Renvoie (valeur finale, argent, stocks) en tableaux."""
     size = len(GRID_B) if vary else 1
     money = np.full(size, money, dtype=float) if np.isscalar(money) else money.copy()
+    lock = {p: (np.full(size, bool(units.get(LOCK + p, False))) if np.isscalar(units.get(LOCK + p, False)) else units[LOCK + p].copy())
+            for p in ps if p in CYCLE_OUT}
     units = {p: (np.full(size, units[p], dtype=float) if np.isscalar(units[p]) else units[p].copy()) for p in ps}
     val = np.zeros(size)
     for i in range(i0 + 1, T + 1):
@@ -234,16 +272,23 @@ def simulate(ps, plan, L, pre, i0, money, units, T, vary=None):
                 b, s = plan[blk][p]
             if tr > 0:
                 zone_b = pr <= low + b * (tr - low)
-                sale = d["sale"][i][np.rint(np.asarray(s) / 0.05).astype(int)]   # revente prévue au seuil s
-                buy = zone_b & ((sale - pr) * LOT >= MIN_LOT_GAIN)               # règle du gain minimum
+                k = np.rint(np.asarray(s) / 0.05).astype(int)
+                buy = zone_b & ((d["sale"][i][k] - pr) * LOT >= MIN_LOT_GAIN)    # règle du gain minimum
+                if p in lock:
+                    buy = buy & ~lock[p]                                          # phase de revente : pas d'achat
                 sell = ~zone_b & (pr >= high - s * (high - tr))
                 total = money + sum(units[q] * pre[q]["pr"][i] for q in ps)    # portefeuille total à ce tick
                 cap_b, cap_s = alloc_caps(p, units[p], pr, total)
                 qb = np.where(buy, np.minimum(np.minimum(LOT, cap_b), np.maximum(0.0, (money - MIN_MONEY_RESERVE) / pr)), 0.0)
                 qs = np.where(sell, np.minimum(np.minimum(LOT, units[p]), cap_s), 0.0)
+                if p in lock:   # pas plus que ce que la prochaine zone de vente permet de revendre
+                    qb = np.minimum(qb, np.maximum(0.0, d["nsell"][i][k] * LOT - units[p]))
                 money = money - qb * pr + qs * pr
                 units[p] = units[p] + qb - qs
+                if p in lock:
+                    lock[p] = (lock[p] | (qs > 0)) & (units[p] > 1e-6)
             val = val + units[p] * pr
+    units.update({LOCK + p: v for p, v in lock.items()})
     return money + val, money, units
 
 
@@ -252,7 +297,7 @@ def optimize_fixed(ps, pre, money0, units0, T):
     big = T + 1
     th = {}
     for p in ps:
-        v, _, _ = simulate([p], [{p: (0.2, 0.2)}], big, pre, 0, money0, {p: units0[p]}, T, vary=(None, p))
+        v, _, _ = simulate([p], [{p: (0.2, 0.2)}], big, pre, 0, money0, only(units0, p), T, vary=(None, p))
         if grid_mask(p) is not None:
             v = np.where(grid_mask(p), v, -np.inf)
         j = int(np.argmax(v))
@@ -286,7 +331,7 @@ def descend(ps, plan, pre, money0, units0, L, dying):
         improved = False
         for k in range(nb):
             _, m_k, u_k = simulate(ps, plan, L, pre, 0, money0, units0, k * L)   # état au début de la tranche k
-            m_k, u_k = float(m_k[0]), {p: float(u_k[p][0]) for p in ps}
+            m_k, u_k = float(m_k[0]), {q: v[0].item() for q, v in u_k.items()}
             for p in ps:
                 v, _, _ = simulate(ps, plan, L, pre, k * L, m_k, u_k, T, vary=(k, p))
                 if grid_mask(p) is not None:
@@ -365,9 +410,14 @@ def next_decision(models, ps, plan, last, money, units, blocked=()):
         cap_b, cap_s = alloc_caps(p, units[p], pr, money + sum(units[x] * prices[x] for x in ps))
         if p in blocked:      # alerte de baisse sur p : on a le droit de descendre sous 15 % du portefeuille
             cap_s = np.inf
-        lot_gain = (resale_price(m, t, s) - pr) * LOT
+        sale, nsell = sell_window(m, t, s)
+        lot_gain = (sale - pr) * LOT
+        if p in CYCLE_OUT:
+            cap_b = min(cap_b, max(0.0, nsell * LOT - units[p]))   # revendable à la prochaine zone de vente
         if tr > 0 and pr <= buy_at and p in blocked:
             reasons[p] = f"cours prévu {pr:.3f} <= seuil d'achat {buy_at:.3f}, mais alerte de baisse : achats coupés"
+        elif tr > 0 and pr <= buy_at and p in CYCLE_OUT and units.get(LOCK + p):
+            reasons[p] = f"cours prévu {pr:.3f} <= seuil d'achat {buy_at:.3f}, mais phase de revente ({units[p]:.0f} u à écouler) : pas d'achat avant d'être à 0"
         elif tr > 0 and pr <= buy_at and lot_gain < MIN_LOT_GAIN:
             reasons[p] = f"cours prévu {pr:.3f} <= seuil d'achat {buy_at:.3f}, mais gain espéré {lot_gain:.1f} par lot < {MIN_LOT_GAIN:g} : pas d'achat"
         elif tr > 0 and pr <= buy_at:
@@ -424,6 +474,12 @@ def build_strategy(history, holdings, products):
     nb = N_BLOCKS
     money0 = float(holdings["money"])
     units0 = {p: float(holdings["products"][p]) for p in ps}
+    log_ticks = []
+    if os.path.exists(LOG_FILE):
+        with open(LOG_FILE, encoding="utf8") as fh:
+            log_ticks = json.load(fh).get("ticks", [])
+    for p in CYCLE_OUT & set(ps):
+        units0[LOCK + p] = resale_phase(log_ticks, p, units0[p])
     pre = precompute(models, ps, last, L * nb)
     plan, value, fixed_value = optimize_blocks(ps, pre, money0, units0, L, nb)
     alerts = detect_alerts(models, history, ps)
@@ -495,10 +551,11 @@ def update_decision_log(market, new_decision):
             "decision_commit": sha[:7],
         })
         added += 1
-    log["pending"] = {"tick": market["history"][-1]["t"] + 1,
-                      "decision": {p: new_decision[p] for p in market["products"]},
-                      "decision_published_at": new_decision["updated_at"],
-                      "decision_commit": "commit de ce run"}
+    if new_decision is not None:
+        log["pending"] = {"tick": market["history"][-1]["t"] + 1,
+                          "decision": {p: new_decision[p] for p in market["products"]},
+                          "decision_published_at": new_decision["updated_at"],
+                          "decision_commit": "commit de ce run"}
     log["generated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with open(LOG_FILE, "w", encoding="utf8") as fh:
         json.dump(log, fh, indent=2, ensure_ascii=False)
@@ -520,6 +577,7 @@ def main():
         return
 
     started = time.time()
+    update_decision_log(market, None)   # ticks passés d'abord : la phase de revente de C se lit dans le log
     products = market["products"]
     decision = {}
     for p in products:   # boucle du squelette du manuel : signal puis garde budgétaire
