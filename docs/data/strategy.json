@@ -1,128 +1,128 @@
 {
-  "generated_at": "2026-12-18T19:12:00Z",
-  "tick": 436,
-  "market_generated_at": "2026-12-18T14:35:32Z",
-  "market_commit": "d19e764f07196ba51273ccf6179fa0815b96ef7c",
+  "generated_at": "2026-12-18T22:59:46Z",
+  "tick": 437,
+  "market_generated_at": "2026-12-18T19:25:34Z",
+  "market_commit": "d107c1611d7e0ffbe9dc9b158531c6ef419d2c2b",
   "block_ticks": 96,
   "blocks": 3,
   "plan": [
     {
       "A": {
-        "buy": 0.9,
-        "sell": 1.0
+        "buy": 0.95,
+        "sell": 0.75
       },
       "B": {
-        "buy": 0.45,
-        "sell": 0.5
+        "buy": 0.4,
+        "sell": 0.45
       },
       "C": {
         "buy": 0.7,
-        "sell": 0.4
+        "sell": 0.35
       }
     },
     {
       "A": {
-        "buy": 0.8,
+        "buy": 0.95,
         "sell": 0.8
       },
       "B": {
-        "buy": 0.35,
-        "sell": 0.4
+        "buy": 0.45,
+        "sell": 0.45
       },
       "C": {
         "buy": 0.7,
-        "sell": 0.4
+        "sell": 0.35
       }
     },
     {
       "A": {
         "buy": 1.0,
-        "sell": 0.3
+        "sell": 0.4
       },
       "B": {
-        "buy": 0.3,
+        "buy": 0.35,
         "sell": 0.3
       },
       "C": {
         "buy": 0.7,
-        "sell": 0.4
+        "sell": 0.35
       }
     }
   ],
   "signal_raw": {
     "A": -1.0,
-    "B": 0.95,
+    "B": 0.97,
     "C": 0.0
   },
   "decision": {
     "A": -1.0,
-    "B": 0.468,
+    "B": 0.489,
     "C": 0.0
   },
   "reasons": {
-    "A": "cours pr\u00e9vu 5.474 >= seuil de vente 5.054",
-    "B": "cours pr\u00e9vu 11.377 <= seuil d'achat 11.775",
-    "C": "cours pr\u00e9vu 0.665 <= seuil d'achat 0.759, mais phase de revente (500 u \u00e0 \u00e9couler) : pas d'achat avant d'\u00eatre \u00e0 0"
+    "A": "cours pr\u00e9vu 5.534 >= seuil de vente 5.215",
+    "B": "cours pr\u00e9vu 11.386 <= seuil d'achat 11.720",
+    "C": "cours pr\u00e9vu 0.639 <= seuil d'achat 0.755, mais phase de revente (500 u \u00e0 \u00e9couler) : pas d'achat avant d'\u00eatre \u00e0 0"
   },
   "alerts": {
     "A": [],
     "B": [],
     "C": []
   },
-  "expected_value": 44724.95,
-  "expected_value_fixed_thresholds": 44450.63,
+  "expected_value": 45058.05,
+  "expected_value_fixed_thresholds": 44676.78,
   "models": {
     "A": {
       "period": 47.75,
-      "level": 4.991278839984239,
-      "drift": 1.62428962672389e-05,
-      "amplitude": 0.13245239648197524,
-      "phase": -0.18632171152939594,
-      "noise": 0.01801083850877898,
-      "alert_score": 0.5677289995471095,
-      "alert_level": 0.8348955875692786,
-      "g": 0.8348955875692786,
-      "shift": 0.015337912991390465,
+      "level": 4.991459974161572,
+      "drift": 1.555571654021859e-05,
+      "amplitude": 0.13243835307103863,
+      "phase": -0.1864232164280697,
+      "noise": 0.017843388148393723,
+      "alert_score": 0.5224596701096843,
+      "alert_level": 0.7683230442789475,
+      "g": 0.7683230442789475,
+      "shift": 0.013983676028473254,
       "adjust": {
         "buy_mult": 1.0,
-        "buy_shift": 0.08348955875692787,
-        "sell_shift": -0.08348955875692787
+        "buy_shift": 0.07683230442789475,
+        "sell_shift": -0.07683230442789475
       }
     },
     "B": {
       "period": 95.25,
-      "level": 8.023550301160759,
-      "drift": 0.00982719371433585,
-      "amplitude": 0.08793427211992536,
-      "phase": 1.3398527177786033,
-      "noise": 0.017497016698973945,
-      "alert_score": 0.39109703149376507,
-      "alert_level": 0.5751426933731839,
-      "g": 0.5751426933731839,
-      "shift": 0.01026454693644832,
+      "level": 8.025900617796104,
+      "drift": 0.009817741946474657,
+      "amplitude": 0.08804636098019976,
+      "phase": 1.3389654777903177,
+      "noise": 0.017326305301166686,
+      "alert_score": 0.33877791360510146,
+      "alert_level": 0.49820281412514916,
+      "g": 0.49820281412514916,
+      "shift": 0.008804654340621387,
       "adjust": {
         "buy_mult": 1.0,
-        "buy_shift": 0.057514269337318395,
-        "sell_shift": -0.057514269337318395
+        "buy_shift": 0.04982028141251492,
+        "sell_shift": -0.04982028141251492
       }
     },
     "C": {
       "period": 24.0,
-      "level": 3.004866239116855,
-      "drift": -0.005029250260090142,
-      "amplitude": 0.2223593557568193,
-      "phase": 3.0551230407714063,
-      "noise": 0.017775747885455342,
-      "alert_score": 0.045237465589728,
-      "alert_level": 0.06652568469077647,
-      "g": 0.06652568469077647,
-      "shift": 0.0012061946749499495,
+      "level": 3.0048135954454485,
+      "drift": -0.005029000125237738,
+      "amplitude": 0.22229116450747954,
+      "phase": 3.054964336091912,
+      "noise": 0.01778770887137769,
+      "alert_score": 0.05812378871041945,
+      "alert_level": 0.08547615986826389,
+      "g": 0.08547615986826389,
+      "shift": 0.0015508335481236157,
       "adjust": {
         "buy_mult": 1.0,
-        "buy_shift": 0.006652568469077647,
-        "sell_shift": -0.006652568469077647
+        "buy_shift": 0.00854761598682639,
+        "sell_shift": -0.00854761598682639
       }
     }
   },
-  "compute_seconds": 2.2
+  "compute_seconds": 2.0
 }
